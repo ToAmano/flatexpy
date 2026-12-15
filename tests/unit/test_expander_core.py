@@ -3,10 +3,11 @@
 import os
 import tempfile
 from pathlib import Path
+from typing import Dict
 from unittest.mock import MagicMock, mock_open, patch
 
 import pytest
-from pybtex.database import parse_file
+from pybtex.database import BibliographyData, Entry, parse_file
 
 from flatexpy.flatexpy_core import (
     GraphicsNotFoundError,
@@ -590,6 +591,60 @@ class TestLatexExpanderCore:
                 assert merged_content.index("@article{alpha") < merged_content.index(
                     "@article{beta"
                 )
+
+    def test_flatten_latex_bibliography_keys_case_insensitive(self) -> None:
+        """Test citation keys match database keys case-insensitively, as in BibTeX."""
+        with tempfile.TemporaryDirectory() as temp_dir:
+            input_file = os.path.join(temp_dir, "main.tex")
+            output_dir = os.path.join(temp_dir, "output")
+            output_file = os.path.join(output_dir, "main_flat.tex")
+            os.makedirs(output_dir)
+
+            with open(input_file, "w", encoding="utf-8") as f:
+                f.write(
+                    "\\documentclass{article}\n"
+                    "\\begin{document}\n"
+                    "\\cite{rtn-095} and \\cite{RTN-095} and \\citep{Alpha}\n"
+                    "\\bibliography{refs}\n"
+                    "\\end{document}\n"
+                )
+
+            with open(os.path.join(temp_dir, "refs.bib"), "w", encoding="utf-8") as f:
+                f.write(
+                    "@techreport{RTN-095,\n"
+                    "  title = {Upper Case Key}\n"
+                    "}\n\n"
+                    "@article{alpha,\n"
+                    "  title = {Lower Case Key}\n"
+                    "}\n"
+                )
+
+            expander = LatexExpander(LatexExpandConfig(root_directory=temp_dir))
+            expander.flatten_latex(input_file, output_file)
+
+            assert not expander._missing_citation_keys
+            with open(
+                os.path.join(output_dir, "main_flattened.bib"), "r", encoding="utf-8"
+            ) as f:
+                merged_content = f.read()
+            assert merged_content.count("@techreport{RTN-095") == 1
+            assert merged_content.count("@article{alpha") == 1
+
+    def test_collect_bib_entries_duplicate_differs_in_case(self) -> None:
+        """Test keys differing only in case are treated as duplicates."""
+        first_db = BibliographyData(
+            entries={"KeyA": Entry("article", fields={"title": "First"})}
+        )
+        second_db = BibliographyData(
+            entries={"keya": Entry("article", fields={"title": "Second"})}
+        )
+        self.expander._collect_bib_entries(first_db, "first.bib")
+        self.expander._collect_bib_entries(second_db, "second.bib")
+
+        selected: Dict[str, Entry] = {}
+        self.expander._add_bib_entry_with_crossref("KEYA", selected)
+        assert list(selected) == ["KeyA"]
+        assert selected["KeyA"].fields["title"] == "First"
 
     def test_normalize_bibliography_output_fixes_pybtex_escaping(self) -> None:
         """Test post-processing for known pybtex escaping issues."""
