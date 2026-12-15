@@ -105,6 +105,8 @@ class LatexExpander:
         self._missing_citation_keys: Set[str] = set()
         self._bib_output_stem: Optional[str] = None
         self._bib_entries_by_key: Dict[str, Entry] = {}
+        # BibTeX keys are case-insensitive: map lower-cased key to stored key
+        self._bib_keys_by_lower: Dict[str, str] = {}
         self._bib_entry_order: List[str] = []
 
     def _extract_bibliography_files(self, line: str) -> List[str]:
@@ -144,8 +146,8 @@ class LatexExpander:
                 self._bibliography_files.append(bib_name)
 
         for citation_key in self._extract_citation_keys(line):
-            if citation_key not in self._seen_citation_keys:
-                self._seen_citation_keys.add(citation_key)
+            if citation_key.lower() not in self._seen_citation_keys:
+                self._seen_citation_keys.add(citation_key.lower())
                 self._citation_keys.append(citation_key)
 
         return bool(bibliography_files)
@@ -184,9 +186,12 @@ class LatexExpander:
     def _collect_bib_entries(
         self, database: BibliographyData, source_name: str
     ) -> None:
-        """Collect entries from a database while preserving first-match order."""
+        """Collect entries from a database while preserving first-match order.
+
+        Keys are compared case-insensitively, as BibTeX does.
+        """
         for key, entry in database.entries.items():
-            if key in self._bib_entries_by_key:
+            if key.lower() in self._bib_keys_by_lower:
                 logger.warning(
                     "Duplicate bibliography entry '%s' ignored from %s",
                     key,
@@ -194,26 +199,45 @@ class LatexExpander:
                 )
                 continue
             self._bib_entries_by_key[key] = entry
+            self._bib_keys_by_lower[key.lower()] = key
             self._bib_entry_order.append(key)
+
+    def _lookup_bib_key(self, key: str) -> Optional[str]:
+        """Return the stored key matching ``key`` case-insensitively."""
+        if key in self._bib_entries_by_key:
+            return key
+        stored_key = self._bib_keys_by_lower.get(key.lower())
+        if stored_key is not None:
+            return stored_key
+        for candidate in self._bib_entries_by_key:
+            if candidate.lower() == key.lower():
+                return candidate
+        return None
 
     def _add_bib_entry_with_crossref(
         self, key: str, selected_entries: Dict[str, Entry]
     ) -> None:
-        """Add a bibliography entry and any needed crossref target."""
-        if key in selected_entries:
-            return
+        """Add a bibliography entry and any needed crossref target.
 
-        entry = self._bib_entries_by_key.get(key)
-        if entry is None:
+        Citation keys are matched case-insensitively, as BibTeX does, and the
+        entry is written using the key as spelled in the database.
+        """
+        stored_key = self._lookup_bib_key(key)
+        if stored_key is None:
             self._missing_citation_keys.add(key)
             logger.warning("Citation key not found in bibliography databases: %s", key)
             return
+
+        if stored_key in selected_entries:
+            return
+
+        entry = self._bib_entries_by_key[stored_key]
 
         crossref_key = entry.fields.get("crossref")
         if crossref_key:
             self._add_bib_entry_with_crossref(crossref_key, selected_entries)
 
-        selected_entries[key] = entry
+        selected_entries[stored_key] = entry
 
     def _write_bibliography_file(self, output_dir: str) -> None:
         """Write the merged bibliography file beside the flattened LaTeX."""
@@ -224,6 +248,7 @@ class LatexExpander:
             raise LatexExpandError("BibTeX output filename was not initialized")
 
         self._bib_entries_by_key.clear()
+        self._bib_keys_by_lower.clear()
         self._bib_entry_order.clear()
         self._missing_citation_keys.clear()
 
@@ -551,6 +576,7 @@ class LatexExpander:
             self._seen_citation_keys.clear()
             self._missing_citation_keys.clear()
             self._bib_entries_by_key.clear()
+            self._bib_keys_by_lower.clear()
             self._bib_entry_order.clear()
             self._bib_output_stem = Path(bib_output_name).stem
 
